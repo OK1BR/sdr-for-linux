@@ -1343,6 +1343,42 @@ main since this release" line (GitHub takes the branch from
 main since this release" within two minutes; the tag stays on daebd96).
 Every earlier release was created with `--target main`.
 
+**★ ISSUE #51 — TCI IQ stamps of a stream started under CTUN carried the
+DIAL, FIXED 2026-11-29 (gate-verified, closed with the commit; not seen
+live — his instance ran with CTUN off that evening and was not restarted):**
+`iq_start` seeded the client's stamp from `s_ops.get_freq()` while every
+other stamp site and the `dds:` label use `centre()`; under CTUN a stream
+started with the dial off-centre stayed stamped dial − centre off until the
+centre next moved (found in a skimmer-iq-record recording of 2026-11-21:
+26 min, 18 kHz). Fix = `centre()` in the `iq_start` branch of
+`tci_server.c`. ⛔ Why the gate never saw it: the `tci_test` stub was
+Model A only (centre == dial), so NO stamp site could fail on reading the
+dial — the stub now has `S.ctun` (`vfo` moves the dial alone, `dds` moves
+the centre and the dial rides along, like gui.c `tci_set_centre`) and a
+section 8 runs the stamps with the dial 18 kHz off: start under layout 1
+and 2, first stamp == `dds:`, a dial move leaves the stamps alone, a centre
+move lands as the new centre. **Second bug the new section caught, fixed in
+the same commit:** `tci_server_iq_push` drops every frame while no client
+is subscribed, so the frame count stands still while wall time runs on —
+and the capture clock (offset = time − frames/rate, min over two 1-s
+buckets) kept its old minimum across an `iq_stop` + `iq_start` shorter
+than the pusher's 200 ms stall test, so the next centre change was stamped
+late (observed: the test's centre move did not show in four blocks, 6 of 6
+runs; "late by the pause, for up to 2 s" is the arithmetic, not a
+measurement). The first subscriber's `iq_start` now invalidates the clock
+(`stamp_note_freq` falls back on the frames ringed so far until the next
+push re-seeds it). By reading only, not reproduced: the same stale clock
+after a LONG pause gave an event noted between `iq_start` and the first
+push an index far in the future, which would block that client's stamp
+queue head-of-line — the restart closes that window too. `sdrfl-tci-test` 191 → 207
+checks, three clean runs; negative checks: the HEAD server fails 12 (first
+stamp 7027000 = the dial vs centre 7045000), without the clock restart 4;
+15 CI gates green in `build`, the gate also in `build-release`.
+TCI-SCOPE "Family extension" updated. The released 0.6.0 carries the bug
+(only under CTUN, only for clients that read the stamps = skimmer-for-linux);
+a 0.6.1 is Richard's call. Not looked at: whether the live skimmer's RBN
+spots were off on 2026-11-21 (the issue says so too).
+
 **★ RELEASED 2026-09-12: v0.5.1 — the control-surface release.** Two
 VFOs (A/B, A=B), CTUN, the Filter/AGC dialogs, the draggable divider, the
 red TX filter footprint, AF true mute, 60 m USB, SDR-15 discovery dedup,

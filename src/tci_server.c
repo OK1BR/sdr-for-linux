@@ -875,13 +875,34 @@ static void tci_exec(Client *c, char *name, char **av, int ac) {
     /* single receiver: anything but id 0 is ignored (deskHPSDR does the same) */
     if (ac > 0 && av[0][0] && atoi(av[0]) != 0) { return; }
     g_mutex_lock(&s_lock);
-    if (!c->iq_sub) { c->iq_sub = 1; atomic_fetch_add(&s_iq_active, 1); }
+    if (!c->iq_sub) {
+      if (atomic_load(&s_iq_active) == 0) {
+        /* The first subscriber. While nobody listened the pusher dropped
+         * every frame: the frame count stood still and wall time ran on, so
+         * the capture clock's offsets are stale by the length of that pause.
+         * The pusher's own stall test sees a pause only above 200 ms and only
+         * at its next push; an iq_stop + iq_start back to back slips under
+         * it, the old minimum survives for two seconds and every boundary
+         * lands late by the pause. Start the clock over — until the next
+         * push re-seeds it, stamp_note_freq falls back on the frames ringed
+         * so far. (Subscriptions change under s_lock only.) */
+        g_mutex_lock(&s_clock_lock);
+        s_clock_bucket = -1; s_clock_have_prev = 0; s_clock_valid = 0;
+        g_mutex_unlock(&s_clock_lock);
+      }
+      c->iq_sub = 1;
+      atomic_fetch_add(&s_iq_active, 1);
+    }
     c->iq_fill = 0;
     c->iq_count = 0;                          /* TCI 2.1 count: 0 at start   */
     g_mutex_lock(&s_stamp_lock);              /* stamps start from NOW       */
     c->stamp_seen = s_stamp_n;
     g_mutex_unlock(&s_stamp_lock);
-    c->stamp_cur = c->stamp_hz0 = s_ops.get_freq();
+    /* Seed with the DDC CENTRE — what every later stamp and the dds: label
+     * carry — never the dial: under CTUN the two differ, and a stream started
+     * there kept the dial in its stamps until the centre next moved (issue
+     * #51: 26 minutes of a recording 18 kHz off). */
+    c->stamp_cur = c->stamp_hz0 = centre();
     c->stamp_off = 0; c->stamp_hz1 = 0;
     g_mutex_unlock(&s_lock);
     fprintf(stderr, "tci: iq_start — %d Hz float32\n", c->iq_rate);

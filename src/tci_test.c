@@ -52,15 +52,19 @@ typedef struct {
   int       spot_deleted, spot_cleared;
   long long freq_b; int split;   /* VFO B + split (SDR-12) — LAST: positional init */
   long long centre;              /* DDC centre (CTUN, SDR-18) */
+  int       ctun;                /* 0 = Model A; 1 = dial and centre move apart (issue #51) */
 } Stub;
 /* The suite runs once per transport (issue #46) — S is reset from S_INIT
  * before each pass, or the second pass would inherit the first one's state. */
 static const Stub S_INIT = { 14100000, "usb", 150, 2850, 25, 10, -12, 0, 0, 0, 20, "", 0, "", 0,
-                             0, 0, "", 0, 0, 0, 0, 0, 0, 14100000 };
+                             0, 0, "", 0, 0, 0, 0, 0, 0, 14100000, 0 };
 static Stub S;
 
 static long long s_get_freq(void) { return S.freq; }
-static void s_set_freq(long long f) { S.freq = f; S.centre = f;   /* Model A: centre follows */ }
+static void s_set_freq(long long f) {
+  S.freq = f;
+  if (!S.ctun) { S.centre = f; }            /* Model A: the centre follows */
+}
 static const char *s_get_mode(void) { return S.mode; }
 static int s_set_mode(const char *m) { g_strlcpy(S.mode, m, sizeof(S.mode)); return 0; }
 static void s_get_filter(int *lo, int *hi) { *lo = S.flo; *hi = S.fhi; }
@@ -104,10 +108,16 @@ static long long s_get_freq_b(void) { return S.freq_b; }
 static void s_set_freq_b(long long f) { S.freq_b = f; }
 static int s_get_split(void) { return S.split; }
 static void s_set_split(int on) { S.split = on; }
-/* Model-A stub: the centre follows the dial (as the GUI keeps it without
- * CTUN); dds moves both. The CTUN arithmetic itself lives in the GUI. */
+/* Model-A stub by default: the centre follows the dial (as the GUI keeps it
+ * without CTUN) and dds moves both. With S.ctun set (the issue-#51 section)
+ * the two move apart the way the GUI moves them under CTUN: vfo moves the
+ * dial alone, dds moves the centre and the dial rides along on its IF offset
+ * (gui.c tci_set_centre). The span-edge arithmetic stays in the GUI. */
 static long long s_get_centre(void) { return S.centre; }
-static void s_set_centre(long long f) { S.centre = f; S.freq = f; }
+static void s_set_centre(long long f) {
+  if (S.ctun) { S.freq += f - S.centre; S.centre = f; }
+  else        { S.centre = f; S.freq = f; }
+}
 
 static const TciOps STUB_OPS = {
   s_get_freq, s_set_freq, s_get_mode, s_set_mode, s_get_filter, s_set_filter,
@@ -238,6 +248,18 @@ static int wait_echo(const char *needle, int base, int ms) {
   return rx_count(needle) > base;
 }
 
+/* The number after the LAST `prefix` the server has sent (-1 = never). */
+static long long rx_last_ll(const char *prefix) {
+  long long v = -1;
+  g_mutex_lock(&c_lock);
+  for (const char *q = c_rx->str; (q = strstr(q, prefix)) != NULL; ) {
+    q += strlen(prefix);
+    v = g_ascii_strtoll(q, NULL, 10);
+  }
+  g_mutex_unlock(&c_lock);
+  return v;
+}
+
 /* TCI 2.1 `count` (issue #43): walk the fixed-size Stream blocks captured in
  * c_bin — *first = word 8 of block 0, *n = block count; returns 1 when word 8
  * counts up by one per block and words zlo..zhi are zero in every block. */
@@ -254,6 +276,39 @@ static int bin_counts(size_t blk, guint32 *first, int *n, int zlo, int zhi) {
   }
   g_mutex_unlock(&c_lock);
   return ok;
+}
+
+/* Layout-2 stamps around a centre move f_old → f_new in the Stream blocks
+ * captured in c_bin. *first_new = the first block that carries the move (the
+ * boundary inside it, or already starting on f_new), -1 = none. Returns how
+ * many blocks break the pattern {f_old,0,0}… [f_old,offset,f_new] {f_new,0,0}…
+ * and prints the blocks when the move is missing, late or broken. */
+static int stamp_move_scan(const char *tag, size_t blk, guint32 f_old, guint32 f_new,
+                           int *nb, int *first_new) {
+  int bad = 0;
+  *first_new = -1;
+  g_mutex_lock(&c_lock);
+  *nb = (int)(c_bin->len / blk);
+  for (int b = 0; b < *nb; b++) {
+    guint32 hh[16]; memcpy(hh, c_bin->data + (size_t)b * blk, sizeof hh);
+    if (*first_new < 0 && (hh[9] == f_new || hh[10] != 0)) {
+      *first_new = b;
+      if (hh[10] != 0 && (hh[9] != f_old || hh[10] >= 2048 || hh[11] != f_new)) { bad++; }
+    } else if (*first_new < 0) {
+      if (hh[9] != f_old || hh[10] != 0 || hh[11] != 0) { bad++; }
+    } else {
+      if (hh[9] != f_new || hh[10] != 0 || hh[11] != 0) { bad++; }
+    }
+  }
+  printf("  note  %s: %d blocks, first on the new centre = #%d, %d off-pattern\n", tag, *nb, *first_new, bad);
+  if (bad || *first_new < 0 || *first_new > 1) {
+    for (int b = 0; b < *nb; b++) {
+      guint32 hh[16]; memcpy(hh, c_bin->data + (size_t)b * blk, sizeof hh);
+      printf("  note    block %d: count %u, stamps %u / %u / %u\n", b, hh[8], hh[9], hh[10], hh[11]);
+    }
+  }
+  g_mutex_unlock(&c_lock);
+  return bad;
 }
 
 /* Pump the GLib main context (server command dispatch) until cond() or timeout. */
@@ -904,6 +959,130 @@ static int run_suite(const char *label, const TciListen *l, const char *addr, in
     WAIT_BLOCKS(2);
     ok = bin_counts(blk, &first, &n, 9, 15);
     check("count: iq_start restarts word 8 at 0", n >= 2 && ok && first == 0);
+    /* 8. Issue #51 — the stamps carry the DDC CENTRE, never the dial. All
+     * of the above ran on the Model-A stub, where the two are one number, so
+     * a stamp site reading the dial was invisible to this gate — and
+     * iq_start did seed the stamp from get_freq() (since CTUN, a724786): a
+     * stream started with the dial off-centre was stamped with the dial
+     * until the centre next moved (a 26-minute recording 18 kHz off,
+     * 2026-11-21). The stub goes CTUN here: vfo moves the dial alone, dds
+     * moves the centre. */
+    {
+      const long long ctr = S.centre, dial = ctr - 18000;
+      S.ctun = 1;
+      int bi = rx_count("if:0,0,-18000;");
+      g_snprintf(cmd, sizeof cmd, "vfo:0,0,%lld;", dial);
+      client_send(cmd);
+      check("ctun: a vfo set moves the dial alone — the server reports if:0,0,-18000",
+            wait_echo("if:0,0,-18000;", bi, 2000) && S.freq == dial && S.centre == ctr);
+      /* a) a stream STARTED with the dial off-centre, under both stamp
+       * layouts (1 is what the live skimmer reads): the centre from block 0 */
+      guint32 stamp0[3] = { 0, 0, 0 };
+      for (int lay = 1; lay <= 2; lay++) {
+        char want[24]; g_snprintf(want, sizeof want, "iq_stamp:%d;", lay);
+        int bq = rx_count("iq_stop:0;");
+        client_send("iq_stop:0;");
+        int up = wait_echo("iq_stop:0;", bq, 2000);
+        bq = rx_count(want);
+        client_send(want);
+        up = up && wait_echo(want, bq, 2000);
+        CLEAR_BIN();
+        bq = rx_count("iq_start:0;");
+        client_send("iq_start:0;");
+        up = up && wait_echo("iq_start:0;", bq, 2000);
+        WAIT_BLOCKS(3);
+        int nb = 0, bad = 0;
+        g_mutex_lock(&c_lock);
+        nb = (int)(c_bin->len / blk);
+        for (int b = 0; b < nb; b++) {
+          guint32 hh[16]; memcpy(hh, c_bin->data + (size_t)b * blk, sizeof hh);
+          const int s = lay == 1 ? 8 : 9;          /* centre, offset, new centre */
+          if (b == 0) { stamp0[lay] = hh[s]; }
+          if (hh[s] != (guint32)ctr || hh[s + 1] != 0 || hh[s + 2] != 0) { bad++; }
+          if (lay == 2 && hh[8] != (guint32)b) { bad++; }
+        }
+        g_mutex_unlock(&c_lock);
+        printf("  note  ctun start, layout %d: first stamp %u (centre %lld, dial %lld), %d blocks\n",
+               lay, stamp0[lay], ctr, dial, nb);
+        check(lay == 1
+              ? "ctun: a stream started with the dial off-centre carries the CENTRE from block 0 (layout 1)"
+              : "ctun: a stream started with the dial off-centre carries the CENTRE from block 0 (layout 2, count from 0)",
+              up && nb >= 3 && bad == 0);
+      }
+      /* the label and the stamp say the same thing */
+      int bd = rx_count("dds:0,");
+      client_send("dds:0;");
+      int got_dds = wait_echo("dds:0,", bd, 2000);
+      check("ctun: the first block's stamp equals the dds: label",
+            got_dds && rx_last_ll("dds:0,") == ctr && stamp0[2] == (guint32)ctr);
+      /* b) the dial moves inside the span, the centre stays: no stamp moves */
+      {
+        const long long dial2 = dial + 700;
+        char echo[64]; g_snprintf(echo, sizeof echo, "vfo:0,0,%lld;", dial2);
+        int bv = rx_count(echo);
+        client_send(echo);
+        int moved = wait_echo(echo, bv, 2000) && S.freq == dial2 && S.centre == ctr;
+        CLEAR_BIN(); WAIT_BLOCKS(3);
+        int nb = 0, bad = 0;
+        g_mutex_lock(&c_lock);
+        nb = (int)(c_bin->len / blk);
+        for (int b = 0; b < nb; b++) {
+          guint32 hh[16]; memcpy(hh, c_bin->data + (size_t)b * blk, sizeof hh);
+          if (hh[9] != (guint32)ctr || hh[10] != 0 || hh[11] != 0) { bad++; }
+        }
+        g_mutex_unlock(&c_lock);
+        check("ctun: a dial move inside the span leaves every stamp on the centre, no boundary",
+              moved && nb >= 3 && bad == 0);
+      }
+      /* c) the centre moves (dds), the dial rides along: the stamps go to
+       * the new CENTRE — one boundary block at most, within the first two */
+      const long long ctr2 = ctr + 5000, ctr3 = ctr + 10000;
+      {
+        CLEAR_BIN();
+        g_snprintf(cmd, sizeof cmd, "dds:0,%lld;", ctr2);
+        client_send(cmd);
+        WAIT_BLOCKS(4);
+        check("ctun: dds moved the centre, the dial rode along on its IF offset (stub)",
+              S.centre == ctr2 && S.freq == dial + 700 + 5000);
+        int nb, first_new;
+        int bad = stamp_move_scan("ctun centre move", blk, (guint32)ctr, (guint32)ctr2, &nb, &first_new);
+        check("ctun: a centre move reaches the stamps within two blocks as the new centre, never the dial",
+              nb >= 4 && first_new >= 0 && first_new <= 1 && bad == 0);
+      }
+      /* d) the capture clock across a quick restart. While nobody listens the
+       * pusher drops the frames — the frame count stands still, wall time
+       * runs on — so iq_start has to start the clock over, or the boundary
+       * of the next centre move lands late by the length of the pause (the
+       * pusher's own stall test only sees pauses above 200 ms). 100 ms of
+       * pause = 2.3 blocks late on a clock that was not restarted. */
+      {
+        int bq = rx_count("iq_stop:0;");
+        client_send("iq_stop:0;");
+        int up = wait_echo("iq_stop:0;", bq, 2000);
+        g_usleep(100 * 1000);
+        bq = rx_count("iq_start:0;");
+        client_send("iq_start:0;");
+        up = up && wait_echo("iq_start:0;", bq, 2000);
+        CLEAR_BIN(); WAIT_BLOCKS(1);                 /* the stream is flowing again */
+        CLEAR_BIN();
+        g_snprintf(cmd, sizeof cmd, "dds:0,%lld;", ctr3);
+        client_send(cmd);
+        WAIT_BLOCKS(4);
+        int nb, first_new;
+        int bad = stamp_move_scan("centre move after a quick restart", blk, (guint32)ctr2, (guint32)ctr3, &nb, &first_new);
+        check("stamps: a centre move right after iq_stop + iq_start (100 ms apart) still lands within two blocks",
+              up && S.centre == ctr3 && nb >= 4 && first_new >= 0 && first_new <= 1 && bad == 0);
+      }
+      /* back to Model A and a stock client for what follows */
+      S.ctun = 0;
+      int bz = rx_count("iq_stamp:0;");
+      client_send("iq_stamp:0;");
+      wait_echo("iq_stamp:0;", bz, 2000);
+      bz = rx_count("if:0,0,0;");
+      g_snprintf(cmd, sizeof cmd, "vfo:0,0,%lld;", ctr);
+      client_send(cmd);
+      wait_echo("if:0,0,0;", bz, 2000);
+    }
     g_atomic_int_set(&pusher_run, 0);
     g_thread_join(pt);
     client_send("iq_stop:0;");                /* leave the stream as we found it */

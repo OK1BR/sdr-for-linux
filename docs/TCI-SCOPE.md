@@ -321,7 +321,15 @@ tick (gate: a `vfo` set from a TCP client is broadcast to a socket client).
   the moment of the change (the P2 High-Priority kick has just left) plus
   the radio's own DDC→wire latency (`SDRFL_DDC_LAT_MS`, default 1.0 ms) — placed by the server's capture clock (least-delayed push of the last two seconds), not by the frames ringed so far, so the listener's socket backlog cannot shift it — mapped
   through the client's resampler ratio; two changes in one block report the
-  first offset with the final centre. The layout flag flips under `s_lock`
+  first offset with the final centre. A stream's first stamp is the centre
+  at `iq_start` — the number the `dds:` label carries, never the dial
+  (issue #51: it was seeded from the dial, so a stream started under CTUN
+  stayed stamped dial − centre off until the centre next moved). The first
+  subscriber's `iq_start` also restarts the capture clock: the pusher drops
+  every frame while nobody listens, so the frame count stands still while
+  wall time runs on, and a clock kept across an `iq_stop` + `iq_start`
+  shorter than the pusher's 200 ms stall test put the next boundary late by
+  the pause. The layout flag flips under `s_lock`
   BEFORE the echo is queued and the per-client FIFO carries text and binary
   in order, so the first block after the echo already has the new layout
   (the gate asserts exactly that). Stamps are off for every client that
@@ -332,7 +340,11 @@ tick (gate: a `vfo` set from a TCP client is broadcast to a socket client).
   rows one tuning step off (live, spikes on every wheel notch). Gate:
   sdrfl-tci-test "count" + "stamps" checks (191 checks since #43, both
   transports; the pre-#43 server fails 28 of them and passes the layout-1
-  ones). Sibling: skimmer-for-linux#38 (ask for `2`, read `1` or `2` as
+  ones). Since #51 the gate also runs the stamps with the dial OFF the
+  centre ("ctun" checks; the stub's `S.ctun`: `vfo` moves the dial alone,
+  `dds` the centre) — on the Model-A stub the two were one number, so a
+  stamp site reading the dial could not fail. 207 checks; the pre-#51
+  server fails 12 of them. Sibling: skimmer-for-linux#38 (ask for `2`, read `1` or `2` as
   echoed, use the count for loss detection) — both land in one release.
 
 ## Safety (unchanged, non-negotiable)
