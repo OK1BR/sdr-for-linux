@@ -1344,9 +1344,8 @@ main since this release" within two minutes; the tag stays on daebd96).
 Every earlier release was created with `--target main`.
 
 **★ ISSUE #51 — TCI IQ stamps of a stream started under CTUN carried the
-DIAL, FIXED 2026-11-29 (d19e7ef; gate-verified, closed with the commit; the
-fix itself NOT seen live — CTUN was off that evening, see the end of this
-entry):**
+DIAL, FIXED + LIVE-VERIFIED 2026-11-29 (d19e7ef; closed with the commit,
+the live check on the G2E followed the same evening — end of this entry):**
 `iq_start` seeded the client's stamp from `s_ops.get_freq()` while every
 other stamp site and the `dds:` label use `centre()`; under CTUN a stream
 started with the dial off-centre stayed stamped dial − centre off until the
@@ -1385,8 +1384,12 @@ skimmer and the log reconnected over the Unix socket within 4 s. A scratch
 lws client (`iq_stamp:N;iq_start:0;` only) read the first blocks under
 both layouts: count from 0, stamp 3524329 = `dds:` = `vfo:` — a sanity
 look, NOT a check of the fix, because with CTUN off the dial IS the centre.
-The live check that would count: CTUN on, the dial dragged off-centre, then
-a fresh `iq_start` — first stamp must equal `dds:`, not `vfo:`. ⛔ Restart
+**The check that counts, 21:48 (Richard switched CTUN on and dragged the
+spectrum):** `dds:0,3521329`, `if:0,0,15215`, `vfo:0,0,3536544` — a fresh
+`iq_start` under layout 2 and again under layout 1 gave first stamp
+3521329 = the centre in every block (the old binary would have said
+3536544), count from 0. The clock restart was not exercised live (the
+skimmer stayed subscribed, so there was never a first subscriber). ⛔ Restart
 recipe correction: his instance is normally started from the launcher, so
 its environ carries NO `SDRFL_RADIO_IP` — a relaunch with the copied
 environ alone stops in the radio picker; add `SDRFL_RADIO_IP=<the radio
