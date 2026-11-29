@@ -1344,8 +1344,9 @@ main since this release" within two minutes; the tag stays on daebd96).
 Every earlier release was created with `--target main`.
 
 **★ ISSUE #51 — TCI IQ stamps of a stream started under CTUN carried the
-DIAL, FIXED 2026-11-29 (gate-verified, closed with the commit; not seen
-live — his instance ran with CTUN off that evening and was not restarted):**
+DIAL, FIXED 2026-11-29 (d19e7ef; gate-verified, closed with the commit; the
+fix itself NOT seen live — CTUN was off that evening, see the end of this
+entry):**
 `iq_start` seeded the client's stamp from `s_ops.get_freq()` while every
 other stamp site and the `dds:` label use `centre()`; under CTUN a stream
 started with the dial off-centre stayed stamped dial − centre off until the
@@ -1377,7 +1378,20 @@ stamp 7027000 = the dial vs centre 7045000), without the clock restart 4;
 TCI-SCOPE "Family extension" updated. The released 0.6.0 carries the bug
 (only under CTUN, only for clients that read the stamps = skimmer-for-linux);
 a 0.6.1 is Richard's call. Not looked at: whether the live skimmer's RBN
-spots were off on 2026-11-21 (the issue says so too).
+spots were off on 2026-11-21 (the issue says so too). **Deployed the same
+evening (Richard's "můžeš", 21:25):** `meson install -C build-release`,
+his instance restarted onto it by script; the radio came up on 80 m, the
+skimmer and the log reconnected over the Unix socket within 4 s. A scratch
+lws client (`iq_stamp:N;iq_start:0;` only) read the first blocks under
+both layouts: count from 0, stamp 3524329 = `dds:` = `vfo:` — a sanity
+look, NOT a check of the fix, because with CTUN off the dial IS the centre.
+The live check that would count: CTUN on, the dial dragged off-centre, then
+a fresh `iq_start` — first stamp must equal `dds:`, not `vfo:`. ⛔ Restart
+recipe correction: his instance is normally started from the launcher, so
+its environ carries NO `SDRFL_RADIO_IP` — a relaunch with the copied
+environ alone stops in the radio picker; add `SDRFL_RADIO_IP=<the radio
+from the run log>` and drop the stale `XDG_ACTIVATION_TOKEN` /
+`DESKTOP_STARTUP_ID` / `GIO_LAUNCHED_DESKTOP_FILE_PID`.
 
 **★ RELEASED 2026-09-12: v0.5.1 — the control-surface release.** Two
 VFOs (A/B, A=B), CTUN, the Filter/AGC dialogs, the draggable divider, the
